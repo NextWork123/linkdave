@@ -238,6 +238,19 @@ func NewMP3SourceFromReader(reader io.ReadCloser, url string, startTimeMs int64,
 		return nil, fmt.Errorf("unsupported channel count: %d", srcChannels)
 	}
 
+	pcmReader := io.MultiReader(bytes.NewReader(probe[:n]), decoder)
+
+	// Migration and start_time playback must resume at startTimeMs, not
+	// restart the track: drop decoded audio up to that point.
+	// shortcut: decode-and-discard is O(startTime), switch to HTTP Range resume if very long streams become common.
+	if startTimeMs > 0 {
+		if err := discardSamples(pcmReader, startTimeMs, srcSampleRate, srcChannels); err != nil {
+			decoder.Close()
+			reader.Close()
+			return nil, fmt.Errorf("seek to start position: %w", err)
+		}
+	}
+
 	baseResampleRatio := float64(OPUS_SAMPLE_RATE) / float64(srcSampleRate)
 
 	var filterProc *filter.Processor
@@ -268,8 +281,6 @@ func NewMP3SourceFromReader(reader io.ReadCloser, url string, startTimeMs int64,
 		reader.Close()
 		return nil, fmt.Errorf("create opus encoder: %w", err)
 	}
-
-	pcmReader := io.MultiReader(bytes.NewReader(probe[:n]), decoder)
 
 	source := &MP3Source{
 		url:           url,
@@ -417,4 +428,25 @@ func (s *MP3Source) CanSeek() bool {
 
 func (s *MP3Source) URL() string {
 	return s.url
+}
+
+// discardSamples consumes decoded PCM up to startTimeMs. If the stream ends
+// first, the source simply EOFs on its first frame (track already over).
+func discardSamples(r io.Reader, startTimeMs int64, sampleRate, channels int) error {
+	target := startTimeMs * int64(sampleRate) / 1000 * int64(channels) * 2
+	buf := make([]byte, 32*1024)
+	var discarded int64
+
+	for discarded < target {
+		n, err := io.ReadFull(r, buf[:min(int64(len(buf)), target-discarded)])
+		discarded += int64(n)
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil
+			}
+			return err
+		}
+	}
+
+	return nil
 }
