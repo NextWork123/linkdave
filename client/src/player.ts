@@ -40,6 +40,7 @@ interface VoiceState {
     channelId: string;
     sessionId: string;
     event: VoiceServerEvent;
+    receivedAt: number;
 }
 
 interface PendingVoiceState {
@@ -50,6 +51,10 @@ interface PendingVoiceState {
 
 export class Player {
     public static readonly CONNECT_TIMEOUT = 10_000;
+    /** Discord voice tokens are ephemeral; cached events older than this get refreshed before migration. */
+    public static readonly VOICE_TOKEN_MAX_AGE = 30_000;
+    /** How long to wait for a fresh token before falling back to the cached one. */
+    public static readonly MIGRATION_TOKEN_TIMEOUT = 5_000;
 
     readonly #client: LinkDaveClient;
     readonly #guildId: string;
@@ -68,6 +73,8 @@ export class Player {
     #pendingVoice: PendingVoiceState | null = null;
     #migrationTarget: Node | null = null;
     #migrationResolve: ((value: unknown) => void) | null = null;
+    #pendingMigration: MigrateReadyPayload | null = null;
+    #migrationTokenTimer: ReturnType<typeof setTimeout> | null = null;
     #inactivityTimeout: number;
     #inactivityTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -254,7 +261,7 @@ export class Player {
 
     #connectToLinkDave(channelId: string, sessionId: string, event: VoiceServerEvent) {
         this.#voiceChannelId = channelId;
-        this.#voiceState = { channelId, sessionId, event };
+        this.#voiceState = { channelId, sessionId, event, receivedAt: Date.now() };
 
         this.#node.sendVoiceUpdate({
             client_id: this.#client.clientId,
@@ -263,6 +270,14 @@ export class Player {
             session_id: sessionId,
             event
         });
+
+        if (!this.#pendingMigration) return;
+
+        // A fresh token arrived while a migration was waiting for one.
+        const data = this.#pendingMigration;
+        this.#pendingMigration = null;
+        this.#resumeMigrationPlayback(data);
+        this.#settleMigration();
     }
 
     #sendVoiceStateUpdate(channelId: string | null) {
@@ -372,6 +387,9 @@ export class Player {
     async moveNode(targetNode: Node) {
         this.#assertNotDestroyed();
         if (targetNode === this.#node) return;
+        if (this.#migrationResolve) {
+            throw new Error("Migration already in progress");
+        }
 
         if (!targetNode.connected || targetNode.draining) {
             throw new Error(`Target node "${targetNode.name}" is not available`);
@@ -424,6 +442,13 @@ export class Player {
         this.#queue._deactivate();
         this.#voiceState = null;
         this.#pendingVoice = null;
+        this.#migrationTarget = null;
+
+        if (this.#pendingMigration) {
+            this.#pendingMigration = null;
+            this.#settleMigration();
+        }
+
         // Destroyed is terminal: late disconnect events must not resurrect the state.
         if (this.#state !== PlayerState.Destroyed) this.#state = PlayerState.Idle;
         this.#current = null;
@@ -451,38 +476,86 @@ export class Player {
         // Don't send disconnect to old node - we're migrating
         this.#client._updatePlayerNode(this.#guildId, oldNode, targetNode);
         this.#node = targetNode;
-
-        if (this.#voiceState) {
-            this.#node.sendVoiceUpdate({
-                client_id: this.#client.clientId,
-                guild_id: this.#guildId,
-                channel_id: this.#voiceState.channelId,
-                session_id: this.#voiceState.sessionId,
-                event: this.#voiceState.event
-            });
-        }
-
-        if (data.state === PlayerState.Playing && data.url) {
-            const onVoiceConnect = (event: VoiceConnectPayload) => {
-                if (event.guild_id !== this.#guildId) return;
-                this.#node.off(EventName.VoiceConnect, onVoiceConnect);
-
-                void this.#node.sendPlay(this.#guildId, {
-                    url: data.url,
-                    start_time: data.position,
-                    ...(data.requester_id !== undefined && { requester_id: data.requester_id }),
-                    ...(data.filters !== undefined && { filters: data.filters })
-                });
-            };
-
-            this.#node.on(EventName.VoiceConnect, onVoiceConnect);
-        }
-
         this.#migrationTarget = null;
-        if (!this.#migrationResolve) return;
 
-        this.#migrationResolve(null);
+        const voiceState = this.#voiceState;
+        if (voiceState && this.#isVoiceTokenStale()) {
+            // The cached token may have expired since the original
+            // VOICE_SERVER_UPDATE; ask Discord for a fresh one and finish
+            // the migration once it lands on the new node.
+            this.#pendingMigration = data;
+            this.#pendingVoice = {
+                channelId: voiceState.channelId,
+                sessionId: voiceState.sessionId
+            };
+            this.#scheduleMigrationTimeout(data);
+            this.#sendVoiceStateUpdate(voiceState.channelId);
+            return;
+        }
+
+        this.#sendMigrationVoiceUpdate();
+        this.#resumeMigrationPlayback(data);
+        this.#settleMigration();
+    }
+
+    #isVoiceTokenStale() {
+        if (!this.#voiceState) return false;
+        return Date.now() - this.#voiceState.receivedAt > Player.VOICE_TOKEN_MAX_AGE;
+    }
+
+    #sendMigrationVoiceUpdate() {
+        if (!this.#voiceState) return;
+
+        this.#node.sendVoiceUpdate({
+            client_id: this.#client.clientId,
+            guild_id: this.#guildId,
+            channel_id: this.#voiceState.channelId,
+            session_id: this.#voiceState.sessionId,
+            event: this.#voiceState.event
+        });
+    }
+
+    #resumeMigrationPlayback(data: MigrateReadyPayload) {
+        if (data.state !== PlayerState.Playing || !data.url) return;
+
+        const onVoiceConnect = (event: VoiceConnectPayload) => {
+            if (event.guild_id !== this.#guildId) return;
+            this.#node.off(EventName.VoiceConnect, onVoiceConnect);
+
+            void this.#node.sendPlay(this.#guildId, {
+                url: data.url,
+                start_time: data.position,
+                ...(data.requester_id !== undefined && { requester_id: data.requester_id }),
+                ...(data.filters !== undefined && { filters: data.filters })
+            });
+        };
+
+        this.#node.on(EventName.VoiceConnect, onVoiceConnect);
+    }
+
+    #scheduleMigrationTimeout(data: MigrateReadyPayload) {
+        this.#migrationTokenTimer = setTimeout(() => {
+            this.#migrationTokenTimer = null;
+            if (!this.#pendingMigration) return;
+
+            // No fresh token arrived; migrate with the cached one as a last resort.
+            this.#pendingMigration = null;
+            this.#pendingVoice = null;
+            this.#sendMigrationVoiceUpdate();
+            this.#resumeMigrationPlayback(data);
+            this.#settleMigration();
+        }, Player.MIGRATION_TOKEN_TIMEOUT);
+    }
+
+    #settleMigration() {
+        if (this.#migrationTokenTimer !== null) {
+            clearTimeout(this.#migrationTokenTimer);
+            this.#migrationTokenTimer = null;
+        }
+
+        const resolve = this.#migrationResolve;
         this.#migrationResolve = null;
+        resolve?.(null);
     }
 
     #startTimer() {
