@@ -30,7 +30,8 @@ export enum PlayerState {
     Idle = "idle",
     Playing = "playing",
     Paused = "paused",
-    Connecting = "connecting"
+    Connecting = "connecting",
+    Destroyed = "destroyed"
 }
 
 /** Discord RTC region IDs, as returned by `GET /voice/regions`. */

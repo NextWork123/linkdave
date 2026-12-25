@@ -128,6 +128,8 @@ export class Player {
     }
 
     connect(channelId?: string, timeoutMs = Player.CONNECT_TIMEOUT) {
+        this.#assertNotDestroyed();
+
         const targetChannel = channelId ?? this.#voiceChannelId;
         if (!targetChannel) {
             throw new RangeError("No voice channel ID provided");
@@ -281,6 +283,7 @@ export class Player {
     }
 
     async play(url: string, options: PlayOptions = {}, isFromQueue = false) {
+        this.#assertNotDestroyed();
         if (!isFromQueue) this.#queue._deactivate();
         await this.#sendPlay(url, options);
     }
@@ -304,14 +307,17 @@ export class Player {
     }
 
     async pause() {
+        this.#assertNotDestroyed();
         await this.#node.sendPause(this.#guildId);
     }
 
     async resume() {
+        this.#assertNotDestroyed();
         await this.#node.sendResume(this.#guildId);
     }
 
     async stop() {
+        this.#assertNotDestroyed();
         this.#queue._deactivate();
         await this.#node.sendStop(this.#guildId);
         this.#state = PlayerState.Idle;
@@ -319,10 +325,14 @@ export class Player {
     }
 
     async seek(position: number) {
+        this.#assertNotDestroyed();
         await this.#node.sendSeek(this.#guildId, { position });
     }
 
     async destroy() {
+        if (this.#state === PlayerState.Destroyed) return;
+        this.#state = PlayerState.Destroyed;
+
         this.disconnect();
 
         if (!this.#node.connected) {
@@ -360,6 +370,7 @@ export class Player {
     }
 
     async moveNode(targetNode: Node) {
+        this.#assertNotDestroyed();
         if (targetNode === this.#node) return;
 
         if (!targetNode.connected || targetNode.draining) {
@@ -413,9 +424,16 @@ export class Player {
         this.#queue._deactivate();
         this.#voiceState = null;
         this.#pendingVoice = null;
-        this.#state = PlayerState.Idle;
+        // Destroyed is terminal: late disconnect events must not resurrect the state.
+        if (this.#state !== PlayerState.Destroyed) this.#state = PlayerState.Idle;
         this.#current = null;
         this.#stopTimer();
+    }
+
+    #assertNotDestroyed() {
+        if (this.#state === PlayerState.Destroyed) {
+            throw new Error(`Player for guild "${this.#guildId}" has been destroyed`);
+        }
     }
 
     _onVoiceDisconnect() {
