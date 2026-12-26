@@ -127,6 +127,15 @@ func (m *Manager) Play(ctx context.Context, sessionID string, guildID snowflake.
 		return nil, fmt.Errorf("failed to create audio source: %w", err)
 	}
 
+	// Live streams (no known duration) survive transient drops by re-creating
+	// from the live edge instead of ending the track; VOD and TTS keep
+	// current behavior.
+	if src.Duration() <= 0 {
+		src = source.NewLiveRetrySource(src, func() (source.Source, error) {
+			return factory.CreateFromURL(ctx, url, startTime, filters)
+		})
+	}
+
 	if err := conn.Play(ctx, src); err != nil {
 		src.Close()
 		return nil, err
