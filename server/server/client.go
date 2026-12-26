@@ -75,7 +75,8 @@ func (c *Client) readPump() {
 	for {
 		msgType, message, err := c.conn.ReadMessage()
 		if err != nil {
-			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+			// A clean client disconnect (1000) is routine, not an error.
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
 				c.server.logger.Error("websocket read error", slog.Any("error", err))
 			}
 			return
