@@ -110,7 +110,19 @@ func (s *Server) routePlay(client *Client, guildID snowflake.ID, w http.Response
 		slog.String("url", play.URL),
 	)
 
-	source, err := s.voiceManager.Play(context.Background(), client.sessionID, guildID, play.URL, play.StartTime, play.Filters)
+	// The source's HTTP streams must outlive this request but must not
+	// outlive the client: cancel source creation if the client disconnects
+	// mid-play.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-client.closeChan:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	source, err := s.voiceManager.Play(ctx, client.sessionID, guildID, play.URL, play.StartTime, play.Filters)
 	if err != nil {
 		s.logger.Error("playback failed", slog.Any("error", err))
 		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: err.Error()})
