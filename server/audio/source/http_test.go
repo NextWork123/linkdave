@@ -2,11 +2,27 @@ package source
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestReadDeadlineConnFailsStalledReads(t *testing.T) {
+	original := STREAM_READ_TIMEOUT
+	STREAM_READ_TIMEOUT = 100 * time.Millisecond
+	t.Cleanup(func() { STREAM_READ_TIMEOUT = original })
+
+	a, b := net.Pipe()
+	defer b.Close()
+
+	// Nothing is ever written to the other end: the read must fail at the
+	// deadline instead of blocking forever.
+	if _, err := (&readDeadlineConn{Conn: a}).Read(make([]byte, 16)); err == nil {
+		t.Fatal("expected read deadline error on stalled connection")
+	}
+}
 
 // A stream that sends probe bytes then stalls must fail via the init
 // watchdog instead of hanging forever in minimp3 (the pre-Opus /opus hang).

@@ -63,6 +63,24 @@ const (
 // anyway, so failing fast leaks nothing. A var so tests can shorten it.
 var SOURCE_INIT_TIMEOUT = 30 * time.Second
 
+// STREAM_READ_TIMEOUT fails stream reads that make no progress for this long.
+// A var so tests can shorten it.
+var STREAM_READ_TIMEOUT = 15 * time.Second
+
+// readDeadlineConn fails reads that make no progress for STREAM_READ_TIMEOUT,
+// so a server that stalls while keeping the TCP connection alive cannot hang
+// the audio pipeline forever (TCP keepalive only rescues truly dead peers).
+type readDeadlineConn struct {
+	net.Conn
+}
+
+func (c *readDeadlineConn) Read(p []byte) (int, error) {
+	if err := c.Conn.SetReadDeadline(time.Now().Add(STREAM_READ_TIMEOUT)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
+}
+
 type ipClientEntry struct {
 	client   *http.Client
 	lastUsed atomic.Int64 // unix nanos
@@ -91,7 +109,11 @@ func clientForIP(ip string) *http.Client {
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse address %q: %w", addr, err)
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+		if err != nil {
+			return nil, err
+		}
+		return &readDeadlineConn{Conn: conn}, nil
 	}
 
 	client := &http.Client{
