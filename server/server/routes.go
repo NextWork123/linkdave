@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"time"
 
@@ -65,16 +66,21 @@ func (s *Server) routeHealth(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) routeStats(w http.ResponseWriter, _ *http.Request) {
-	var memStats runtime.MemStats
-	runtime.ReadMemStats(&memStats)
+// memoryUsage reports live heap bytes. runtime.ReadMemStats stops the world,
+// so stats paths use runtime/metrics instead.
+func memoryUsage() uint64 {
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(samples)
+	return samples[0].Value.Uint64()
+}
 
+func (s *Server) routeStats(w http.ResponseWriter, _ *http.Request) {
 	response := protocol.StatsResponse{
 		Version:      s.version,
 		Runtime:      runtime.Version(),
 		Uptime:       time.Since(startTime).Milliseconds(),
 		NumGoroutine: runtime.NumGoroutine(),
-		Memory:       memStats.Alloc,
+		Memory:       memoryUsage(),
 	}
 
 	writeJSON(w, http.StatusOK, response)

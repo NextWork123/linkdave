@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"runtime"
 	"sync"
 	"time"
 
@@ -334,14 +333,11 @@ func (s *Server) GetStats() protocol.StatsData {
 		client.playersMu.RUnlock()
 	}
 
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-
 	return protocol.StatsData{
 		Players:       totalPlayers,
 		PlayingTracks: playingTracks,
 		Uptime:        time.Since(s.startTime).Milliseconds(),
-		Memory:        m.Alloc,
+		Memory:        memoryUsage(),
 	}
 }
 
