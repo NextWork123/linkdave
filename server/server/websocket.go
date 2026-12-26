@@ -64,10 +64,7 @@ func (s *Server) sendStats() {
 	defer s.clientsMu.RUnlock()
 
 	for _, client := range s.clients {
-		client.send(protocol.Message{
-			Op:   protocol.OpStats,
-			Data: stats,
-		})
+		client.sendStats(stats)
 	}
 }
 

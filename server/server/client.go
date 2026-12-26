@@ -35,7 +35,8 @@ type Player struct {
 type Client struct {
 	server     *Server
 	conn       *websocket.Conn
-	sendCh     chan any
+	sendCh     chan protocol.Message
+	statsCh    chan protocol.StatsData
 	sessionID  string
 	clientName string
 
@@ -50,7 +51,8 @@ func NewClient(server *Server, conn *websocket.Conn, clientName string) *Client 
 	return &Client{
 		server:     server,
 		conn:       conn,
-		sendCh:     make(chan any, 256),
+		sendCh:     make(chan protocol.Message, 256),
+		statsCh:    make(chan protocol.StatsData, 1),
 		sessionID:  uuid.New().String(),
 		clientName: clientName,
 		players:    make(map[snowflake.ID]*Player),
@@ -92,20 +94,16 @@ func (c *Client) writePump() {
 	for {
 		select {
 		case message, ok := <-c.sendCh:
-			c.conn.SetWriteDeadline(time.Now().Add(WRITE_TIMEOUT))
 			if !ok {
 				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
-
-			data, err := json.Marshal(message)
-			if err != nil {
-				c.server.logger.Error("failed to marshal message", slog.Any("error", err))
-				continue
+			if !c.writeMessage(message) {
+				return
 			}
 
-			if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-				c.server.logger.Error("failed to write message", slog.Any("error", err))
+		case stats := <-c.statsCh:
+			if !c.writeMessage(protocol.Message{Op: protocol.OpStats, Data: stats}) {
 				return
 			}
 
@@ -121,12 +119,61 @@ func (c *Client) writePump() {
 	}
 }
 
+// send queues a control message. Control messages must not be dropped
+// silently, so they block up to WRITE_TIMEOUT; only a genuinely stuck client
+// loses them.
 func (c *Client) send(msg protocol.Message) {
+	timer := time.NewTimer(WRITE_TIMEOUT)
+	defer timer.Stop()
+
 	select {
 	case c.sendCh <- msg:
-	default:
-		c.server.logger.Warn("client send buffer full, dropping message")
+	case <-timer.C:
+		c.server.logger.Warn("send deadline exceeded, dropping message", slog.String("session", c.sessionID))
 	}
+}
+
+// sendStats queues a stats snapshot. Stats are periodic and replaceable, so a
+// full queue never blocks the stats ticker; the pending snapshot is replaced so
+// a slow writer still delivers fresh data.
+func (c *Client) sendStats(stats protocol.StatsData) {
+	select {
+	case c.statsCh <- stats:
+		return
+	default:
+	}
+
+	select {
+	case <-c.statsCh:
+	default:
+	}
+
+	select {
+	case c.statsCh <- stats:
+	default:
+	}
+}
+
+// writeMessage marshals and writes msg; it reports whether the write loop
+// should keep running.
+func (c *Client) writeMessage(msg protocol.Message) bool {
+	if err := c.conn.SetWriteDeadline(time.Now().Add(WRITE_TIMEOUT)); err != nil {
+		c.server.logger.Error("failed to set write deadline", slog.Any("error", err))
+		return false
+	}
+
+	data, err := json.Marshal(msg)
+	if err != nil {
+		c.server.logger.Error("failed to marshal message", slog.Any("error", err))
+		return true
+	}
+
+	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		c.server.logger.Error("failed to write message", slog.Any("error", err))
+		return false
+	}
+
+	return true
 }
 
 func (c *Client) close() {
