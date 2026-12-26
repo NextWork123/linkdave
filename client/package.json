@@ -22,6 +22,7 @@
     "scripts": {
         "lint": "bunx --bun eslint . --fix",
         "build": "rm -rf dist && tsc",
+        "test": "bun test",
         "prepublishOnly": "cp ../README.md ./README.md"
     },
     "engines": {
