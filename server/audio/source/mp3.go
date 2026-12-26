@@ -186,27 +186,114 @@ func NewMP3Source(ctx context.Context, urlStr, ip string, startTimeMs int64, fil
 	rawProbe = rawProbe[:rn]
 	xingFrames := parseXingFrames(rawProbe)
 
-	reader := &prefixedReadCloser{
-		Reader: io.MultiReader(bytes.NewReader(rawProbe), resp.Body),
-		closer: resp.Body,
+	var source *MP3Source
+	if startTimeMs > 0 {
+		source = newRangeMP3Source(ctx, urlStr, ip, rawProbe, xingFrames, resp.ContentLength, startTimeMs, filters)
 	}
 
-	source, err := NewMP3SourceFromReader(reader, urlStr, startTimeMs, filters)
-	if err != nil {
-		return nil, err
-	}
-
-	if xingFrames > 0 && source.srcSampleRate > 0 {
-		samplesPerFrame := int64(MPEG1_SAMPLES_PER_FRAME)
-		if source.srcSampleRate < MPEG2_SAMPLE_RATE_THRESHOLD {
-			samplesPerFrame = MPEG2_SAMPLES_PER_FRAME
+	if source == nil {
+		reader := &prefixedReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(rawProbe), resp.Body),
+			closer: resp.Body,
 		}
-		source.duration = xingFrames * samplesPerFrame * 1000 / int64(source.srcSampleRate)
-	} else if resp.ContentLength > 0 && source.decoder.Kbps > 0 {
-		source.duration = resp.ContentLength * BITS_PER_BYTE / int64(source.decoder.Kbps)
+
+		source, err = NewMP3SourceFromReader(reader, urlStr, startTimeMs, filters)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		resp.Body.Close()
 	}
+
+	source.duration = estimateDuration(xingFrames, resp.ContentLength, source.srcSampleRate, source.decoder.Kbps)
 
 	return source, nil
+}
+
+// newRangeMP3Source best-effort resumes a stream near startTimeMs with an HTTP
+// Range request, skipping the O(startTime) decode-and-discard the fallback
+// needs. It returns nil when the offset can't be estimated or the server
+// ignores Range. minimp3 resyncs on the next frame boundary, so starting
+// mid-stream is safe; playback position is approximate within one frame.
+func newRangeMP3Source(ctx context.Context, urlStr, ip string, rawProbe []byte, xingFrames, contentLength, startTimeMs int64, filters *filter.Filters) *MP3Source {
+	offset := estimateStartOffset(rawProbe, xingFrames, contentLength, startTimeMs)
+	if offset < 0 {
+		return nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", cfg.UserAgent)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+
+	resp, err := clientForIP(ip).Do(req)
+	if err != nil {
+		return nil
+	}
+	if resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
+		return nil
+	}
+
+	source, err := NewMP3SourceFromReader(resp.Body, urlStr, 0, filters)
+	if err != nil {
+		resp.Body.Close()
+		return nil
+	}
+
+	source.position.Store(startTimeMs)
+	return source
+}
+
+// estimateStartOffset maps startTimeMs to a byte offset in the stream, clamped
+// to the last byte. It returns -1 when the mapping isn't possible (unknown
+// length or undecodable probe), leaving the caller to fall back.
+func estimateStartOffset(rawProbe []byte, xingFrames, contentLength, startTimeMs int64) int64 {
+	if contentLength <= 0 {
+		return -1
+	}
+
+	probeDec, _, _ := minimp3.DecodeFull(rawProbe)
+	if probeDec.SampleRate <= 0 {
+		return -1
+	}
+
+	if xingFrames > 0 {
+		durationMs := xingFrames * samplesPerFrame(probeDec.SampleRate) * 1000 / int64(probeDec.SampleRate)
+		if durationMs > 0 {
+			return min(contentLength*startTimeMs/durationMs, contentLength-1)
+		}
+	}
+
+	// CBR fallback: bytes = ms * kbit/s / 8 / 1000.
+	if probeDec.Kbps > 0 {
+		return min(startTimeMs*int64(probeDec.Kbps)/BITS_PER_BYTE, contentLength-1)
+	}
+
+	return -1
+}
+
+// estimateDuration computes the track duration from the Xing/Info/VBRI frame
+// count when present, else from content length and bitrate (CBR assumption).
+func estimateDuration(xingFrames, contentLength int64, sampleRate, kbps int) int64 {
+	if xingFrames > 0 && sampleRate > 0 {
+		return xingFrames * samplesPerFrame(sampleRate) * 1000 / int64(sampleRate)
+	}
+
+	if contentLength > 0 && kbps > 0 {
+		return contentLength * BITS_PER_BYTE / int64(kbps)
+	}
+
+	return 0
+}
+
+func samplesPerFrame(sampleRate int) int64 {
+	if sampleRate < MPEG2_SAMPLE_RATE_THRESHOLD {
+		return MPEG2_SAMPLES_PER_FRAME
+	}
+	return MPEG1_SAMPLES_PER_FRAME
 }
 
 type prefixedReadCloser struct {
@@ -281,8 +368,8 @@ func NewMP3SourceFromReader(reader io.ReadCloser, url string, startTimeMs int64,
 	pcmReader := io.MultiReader(bytes.NewReader(probe[:n]), decoder)
 
 	// Migration and start_time playback must resume at startTimeMs, not
-	// restart the track: drop decoded audio up to that point.
-	// shortcut: decode-and-discard is O(startTime), switch to HTTP Range resume if very long streams become common.
+	// restart the track: drop decoded audio up to that point. This is the
+	// fallback for servers that ignore Range (see newRangeMP3Source).
 	if startTimeMs > 0 {
 		if err := discardSamples(pcmReader, startTimeMs, srcSampleRate, srcChannels); err != nil {
 			decoder.Close()
