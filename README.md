@@ -143,7 +143,7 @@ The following env variables can be set for the server.
 | `LINKDAVE_SOURCE_TEXT_TO_SPEECH_URL` | string | `tts.wamellow.com/api/invoke` | Text-to-speech API endpoint |
 | `LINKDAVE_SOURCE_TEXT_TO_SPEECH_TOKEN` | string | — | Authentication token for the TTS API |
 | `LINKDAVE_PASSWORD` | string | — | Application password |
-| `LINKDAVE_PORT` | string | `8080` | Server port (don't use with docker) |
+| `LINKDAVE_PORT` | string | `8080` | Server port |
 | `LINKDAVE_LOG_LEVEL` | string | `INFO` | Log level (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
 
 ## Using the Client Library (TypeScript)
