@@ -23,7 +23,6 @@ const (
 type Player struct {
 	mutex       sync.RWMutex
 	guildID     snowflake.ID
-	channelID   snowflake.ID
 	state       string
 	currentURL  string
 	position    int64
@@ -240,51 +239,15 @@ func (p *Player) SetState(state string) {
 	p.mutex.Unlock()
 }
 
-func (p *Player) GetCurrentURL() string {
-	p.mutex.RLock()
-	defer p.mutex.RUnlock()
-	return p.currentURL
-}
-
-func (p *Player) SetCurrentURL(url string) {
-	p.mutex.Lock()
-	p.currentURL = url
-	p.mutex.Unlock()
-}
-
-func (p *Player) GetPosition() int64 {
-	p.mutex.RLock()
-	defer p.mutex.RUnlock()
-	return p.position
-}
-
 func (p *Player) SetPosition(pos int64) {
 	p.mutex.Lock()
 	p.position = pos
 	p.mutex.Unlock()
 }
 
-func (p *Player) GetStartedAt() time.Time {
-	p.mutex.RLock()
-	defer p.mutex.RUnlock()
-	return p.startedAt
-}
-
 func (p *Player) SetStartedAt(t time.Time) {
 	p.mutex.Lock()
 	p.startedAt = t
-	p.mutex.Unlock()
-}
-
-func (p *Player) GetChannelID() snowflake.ID {
-	p.mutex.RLock()
-	defer p.mutex.RUnlock()
-	return p.channelID
-}
-
-func (p *Player) SetChannelID(id snowflake.ID) {
-	p.mutex.Lock()
-	p.channelID = id
 	p.mutex.Unlock()
 }
 
@@ -303,12 +266,6 @@ func (p *Player) GetRequesterID() string {
 	p.mutex.RLock()
 	defer p.mutex.RUnlock()
 	return p.requesterID
-}
-
-func (p *Player) SetRequesterID(id string) {
-	p.mutex.Lock()
-	p.requesterID = id
-	p.mutex.Unlock()
 }
 
 func (p *Player) SetIdleState() {

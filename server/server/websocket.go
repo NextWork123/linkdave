@@ -287,8 +287,7 @@ func (s *Server) handleVoiceUpdate(client *Client, data json.RawMessage) {
 		return
 	}
 
-	player := client.getOrCreatePlayer(update.GuildID)
-	player.SetChannelID(update.ChannelID)
+	client.getOrCreatePlayer(update.GuildID)
 
 	client.send(protocol.Message{
 		Op: protocol.OpVoiceConnect,

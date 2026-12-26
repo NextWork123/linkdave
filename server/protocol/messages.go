@@ -28,21 +28,6 @@ type VoiceUpdateData struct {
 	Event     VoiceServerEvent `json:"event"`
 }
 
-type PlayData struct {
-	GuildID   snowflake.ID `json:"guild_id"`
-	URL       string       `json:"url"`
-	StartTime int64        `json:"start_time,omitempty"`
-}
-
-type GuildData struct {
-	GuildID snowflake.ID `json:"guild_id"`
-}
-
-type SeekData struct {
-	GuildID  snowflake.ID `json:"guild_id"`
-	Position int64        `json:"position"`
-}
-
 type PlayerUpdateData struct {
 	GuildID snowflake.ID `json:"guild_id"`
 	State   string       `json:"state"`
