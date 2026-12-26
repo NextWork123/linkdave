@@ -21,6 +21,11 @@ type Connection struct {
 	guildID   snowflake.ID
 	channelID snowflake.ID
 	userID    snowflake.ID
+	// Last applied voice credentials, used to skip rebuilds for identical
+	// updates (Discord re-sends them on connection refreshes).
+	sessionID string
+	endpoint  string
+	token     string
 
 	voiceConn       voice.Conn
 	targetVoiceConn voice.Conn
@@ -193,6 +198,9 @@ func (c *Connection) setupVoiceConn(ctx context.Context, channelID snowflake.ID,
 	c.voiceConn = vc
 	c.targetVoiceConn = nil
 	c.channelID = channelID
+	c.sessionID = sessionID
+	c.endpoint = event.Endpoint
+	c.token = event.Token
 	vc.SetOpusFrameProvider(&trackWrapper{conn: c})
 
 	return nil
@@ -249,6 +257,25 @@ func (c *Connection) handleUnexpectedDisconnect() {
 }
 
 func (c *Connection) HandleVoiceUpdate(ctx context.Context, channelID snowflake.ID, sessionID string, event protocol.VoiceServerEvent) error {
+	c.mutex.Lock()
+	healthy := c.voiceConn != nil && !c.closed.Load()
+	unchanged := healthy &&
+		channelID == c.channelID &&
+		sessionID == c.sessionID &&
+		event.Endpoint == c.endpoint &&
+		event.Token == c.token
+	c.mutex.Unlock()
+
+	if unchanged {
+		// Discord re-sends voice updates on connection refreshes. Rebuilding
+		// for an identical update would gap the audio and churn the DAVE
+		// session for nothing, so keep the live connection.
+		c.logger.Info("voice update unchanged, keeping connection",
+			slog.String("guild_id", c.guildID.String()),
+		)
+		return nil
+	}
+
 	c.logger.Info("handling voice update (channel move/server change)",
 		slog.String("guild_id", c.guildID.String()),
 		slog.String("new_channel_id", channelID.String()),
