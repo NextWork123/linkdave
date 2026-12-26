@@ -149,6 +149,9 @@ export class Node extends EventEmitter {
         return this.#state === NodeState.Connected || this.#state === NodeState.Draining;
     }
 
+    // Stats events replace #stats wholesale every ~5s; these local counters
+    // bridge the gap until the node registers the player, so rapid
+    // allocations don't all pile onto one node.
     incrementPlayerCount() {
         this.#stats.players++;
     }

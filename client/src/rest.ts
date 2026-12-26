@@ -18,16 +18,8 @@ export class RESTClient {
         this.#password = password;
     }
 
-    async put(route: string, body?: unknown): Promise<void> {
-        await this.#request("PUT", route, body);
-    }
-
     async post(route: string, body?: unknown): Promise<void> {
         await this.#request("POST", route, body);
-    }
-
-    async patch(route: string, body?: unknown): Promise<void> {
-        await this.#request("PATCH", route, body);
     }
 
     async delete(route: string): Promise<void> {
