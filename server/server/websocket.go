@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,35 +18,43 @@ import (
 	"github.com/shi-gg/linkdave/server/voice"
 )
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins for now
-	},
-}
-
 type Server struct {
-	logger       *slog.Logger
-	voiceManager *voice.Manager
-	clients      map[string]*Client
-	clientsMu    sync.RWMutex
-	startTime    time.Time
-	draining     bool
-	drainMu      sync.RWMutex
-	version      string
-	password     string
+	logger         *slog.Logger
+	voiceManager   *voice.Manager
+	clients        map[string]*Client
+	clientsMu      sync.RWMutex
+	startTime      time.Time
+	draining       bool
+	drainMu        sync.RWMutex
+	version        string
+	password       string
+	allowedOrigins []string
+	upgrader       websocket.Upgrader
 }
 
-func NewServer(logger *slog.Logger, voiceManager *voice.Manager, version string, password string) *Server {
+func NewServer(logger *slog.Logger, voiceManager *voice.Manager, version string, password string, allowedOrigins []string) *Server {
 	s := &Server{
-		logger:       logger,
-		voiceManager: voiceManager,
-		clients:      make(map[string]*Client),
-		startTime:    time.Now(),
-		version:      version,
-		password:     password,
+		logger:         logger,
+		voiceManager:   voiceManager,
+		clients:        make(map[string]*Client),
+		startTime:      time.Now(),
+		version:        version,
+		password:       password,
+		allowedOrigins: allowedOrigins,
 	}
+
+	s.upgrader = websocket.Upgrader{
+		ReadBufferSize:  1024,
+		WriteBufferSize: 1024,
+		CheckOrigin: func(r *http.Request) bool {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				return true // Non-browser clients send no Origin header
+			}
+			return slices.Contains(s.allowedOrigins, origin)
+		},
+	}
+
 	voiceManager.SetEventHandler(s)
 	s.startTickers()
 	return s
@@ -149,9 +160,20 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.password != "" && r.URL.Query().Get("password") != s.password {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
+	if s.password != "" {
+		// The password travels in the Authorization header; the query parameter
+		// is a legacy fallback for older clients, since URLs leak into logs.
+		password := r.URL.Query().Get("password")
+		if password == "" {
+			if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+				password = strings.TrimPrefix(auth, "Bearer ")
+			}
+		}
+
+		if subtle.ConstantTimeCompare([]byte(password), []byte(s.password)) != 1 {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	clientName := r.Header.Get("Client-Name")
@@ -159,7 +181,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		clientName = "unknown"
 	}
 
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		s.logger.Error("failed to upgrade websocket", slog.Any("error", err))
 		return

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,9 +19,22 @@ import (
 const DRAIN_TIMEOUT_SEC = 30
 
 var (
-	version  = ""
-	password = os.Getenv("LINKDAVE_PASSWORD")
+	version        = ""
+	password       = os.Getenv("LINKDAVE_PASSWORD")
+	allowedOrigins = splitAllowedOrigins(os.Getenv("LINKDAVE_ALLOWED_ORIGINS"))
 )
+
+func splitAllowedOrigins(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+
+	origins := strings.Split(raw, ",")
+	for i := range origins {
+		origins[i] = strings.TrimSpace(origins[i])
+	}
+	return origins
+}
 
 func main() {
 	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: getLogLevel()})
@@ -36,7 +50,7 @@ func main() {
 	manager := voice.NewManager(logger)
 
 	port := getPort()
-	server := server.NewServer(logger, manager, version, password)
+	server := server.NewServer(logger, manager, version, password, allowedOrigins)
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/ws", server.HandleWebSocket)

@@ -86,10 +86,14 @@ export class Node extends EventEmitter {
                 url.pathname = "/ws";
             }
 
+            // The password travels in the Authorization header; query
+            // parameters leak into proxy and access logs.
+            const init: WebSocketInit = {};
             if (this.#options.password) {
-                url.searchParams.set("password", this.#options.password);
+                init.headers = { Authorization: `Bearer ${this.#options.password}` };
             }
-            const ws = new WebSocket(url.toString());
+
+            const ws = new WebSocket(url.toString(), init);
             this.#ws = ws;
 
             const onOpen = () => {
