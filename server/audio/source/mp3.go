@@ -58,6 +58,11 @@ const (
 	IP_CLIENT_SWEEP_PERIOD = time.Minute
 )
 
+// SOURCE_INIT_TIMEOUT bounds how long source creation may take. It matches
+// the client's 30s REST timeout: anything slower would have lost its client
+// anyway, so failing fast leaks nothing. A var so tests can shorten it.
+var SOURCE_INIT_TIMEOUT = 30 * time.Second
+
 type ipClientEntry struct {
 	client   *http.Client
 	lastUsed atomic.Int64 // unix nanos
@@ -207,7 +212,11 @@ func newRangeMP3Source(ctx context.Context, urlStr, ip string, rawProbe []byte, 
 		return nil
 	}
 
+	// Same init bound as NewHTTPSource: a range response that never delivers
+	// a decodable frame must not hang the fallback path either.
+	timer := time.AfterFunc(SOURCE_INIT_TIMEOUT, func() { resp.Body.Close() })
 	source, err := NewMP3SourceFromReader(resp.Body, urlStr, 0, filters)
+	timer.Stop()
 	if err != nil {
 		resp.Body.Close()
 		return nil

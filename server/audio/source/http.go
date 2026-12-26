@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/shi-gg/linkdave/server/audio/filter"
 )
@@ -55,6 +56,13 @@ func NewHTTPSource(ctx context.Context, urlStr, ip string, startTimeMs int64, fi
 	if err != nil {
 		return nil, err
 	}
+
+	// Source init must finish promptly: minimp3 ignores the context and
+	// blocks forever waiting for a frame that never arrives on non-MP3 data,
+	// which would hang the play request and leak the connection. Closing the
+	// body at the bound makes the blocked read fail.
+	timer := time.AfterFunc(SOURCE_INIT_TIMEOUT, func() { resp.Body.Close() })
+	defer timer.Stop()
 
 	if bytes.HasPrefix(rawProbe, oggPageMagic) {
 		return NewOpusSource(resp, rawProbe, urlStr, filters)
