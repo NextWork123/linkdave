@@ -54,11 +54,26 @@ var baseTransport = &http.Transport{
 	}).DialContext,
 }
 
-var clientByIP sync.Map
+const (
+	IP_CLIENT_TTL          = 5 * time.Minute
+	IP_CLIENT_SWEEP_PERIOD = time.Minute
+)
+
+type ipClientEntry struct {
+	client   *http.Client
+	lastUsed atomic.Int64 // unix nanos
+}
+
+var (
+	clientByIP        sync.Map // string -> *ipClientEntry
+	ipClientSweepOnce sync.Once
+)
 
 func clientForIP(ip string) *http.Client {
 	if v, ok := clientByIP.Load(ip); ok {
-		return v.(*http.Client)
+		entry := v.(*ipClientEntry)
+		entry.lastUsed.Store(time.Now().UnixNano())
+		return entry.client
 	}
 
 	dialer := &net.Dialer{
@@ -82,11 +97,36 @@ func clientForIP(ip string) *http.Client {
 		},
 	}
 
-	if clientForIp, loaded := clientByIP.LoadOrStore(ip, client); loaded {
-		return clientForIp.(*http.Client)
+	entry := &ipClientEntry{client: client}
+	entry.lastUsed.Store(time.Now().UnixNano())
+	if existing, loaded := clientByIP.LoadOrStore(ip, entry); loaded {
+		return existing.(*ipClientEntry).client
 	}
 
+	ipClientSweepOnce.Do(startIPClientSweeper)
 	return client
+}
+
+// startIPClientSweeper evicts clients idle for IP_CLIENT_TTL so per-IP
+// connection pools don't grow without bound when sources come from a large or
+// rotating set of hosts.
+func startIPClientSweeper() {
+	go func() {
+		ticker := time.NewTicker(IP_CLIENT_SWEEP_PERIOD)
+		defer ticker.Stop()
+
+		for range ticker.C {
+			cutoff := time.Now().Add(-IP_CLIENT_TTL).UnixNano()
+			clientByIP.Range(func(key, value any) bool {
+				entry := value.(*ipClientEntry)
+				if entry.lastUsed.Load() < cutoff {
+					clientByIP.Delete(key)
+					entry.client.CloseIdleConnections()
+				}
+				return true
+			})
+		}
+	}()
 }
 
 type MP3Source struct {
