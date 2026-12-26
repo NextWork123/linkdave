@@ -15,6 +15,10 @@ import (
 	"github.com/shi-gg/linkdave/server/audio/filter"
 )
 
+// TTS_MAX_BODY caps the TTS API response. The endpoint is external input:
+// a broken or hostile server must not be able to exhaust server memory.
+const TTS_MAX_BODY = 128 << 20
+
 type ttsRequestBody struct {
 	Text      string `json:"text"`
 	Speaker   string `json:"speaker"`
@@ -74,9 +78,13 @@ func NewTTSSource(ctx context.Context, urlStr string, startTimeMs int64, filters
 		return nil, fmt.Errorf("content type")
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, TTS_MAX_BODY+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
+	}
+
+	if len(body) > TTS_MAX_BODY {
+		return nil, fmt.Errorf("tts response exceeds %d bytes", TTS_MAX_BODY)
 	}
 
 	var data ttsInvokeResponse
