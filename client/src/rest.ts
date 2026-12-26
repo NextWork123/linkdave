@@ -1,6 +1,8 @@
 import type { RESTError } from "./types.js";
 import { unwrap } from "./utils.js";
 
+const REST_TIMEOUT = 30_000;
+
 export class RESTClient {
     readonly #baseUrl: string;
     readonly #password: string | undefined;
@@ -44,7 +46,8 @@ export class RESTClient {
 
         const init: RequestInit = {
             method,
-            headers
+            headers,
+            signal: AbortSignal.timeout(REST_TIMEOUT)
         };
 
         if (body !== undefined) {
@@ -52,7 +55,11 @@ export class RESTClient {
         }
 
         const url = `${this.#baseUrl}${route}`;
-        const res = await fetch(url, init);
+        const [res, err] = await unwrap(fetch(url, init));
+
+        if (!res) {
+            throw new Error(`REST request failed: ${method} ${route}: ${err instanceof Error ? err.message : String(err)}`);
+        }
 
         if (!res.ok) {
             const [error] = await unwrap(res.json() as Promise<RESTError>);
