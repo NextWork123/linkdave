@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -153,37 +152,7 @@ type MP3Source struct {
 	mutex    sync.Mutex
 }
 
-func NewMP3Source(ctx context.Context, urlStr, ip string, startTimeMs int64, filters *filter.Filters) (*MP3Source, error) {
-	parsedURL, err := url.Parse(urlStr)
-	if err != nil {
-		return nil, fmt.Errorf("parse URL: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", parsedURL.String(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-
-	req.Header.Set("User-Agent", cfg.UserAgent)
-
-	resp, err := clientForIP(ip).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch audio: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		resp.Body.Close()
-		return nil, fmt.Errorf("unexpected status: %d", resp.StatusCode)
-	}
-
-	rawProbe := make([]byte, PROBE_SIZE)
-	rn, err := io.ReadFull(resp.Body, rawProbe)
-	if err != nil && err != io.ErrUnexpectedEOF {
-		resp.Body.Close()
-		return nil, fmt.Errorf("read initial data: %w", err)
-	}
-
-	rawProbe = rawProbe[:rn]
+func newMP3Source(ctx context.Context, resp *http.Response, rawProbe []byte, urlStr, ip string, startTimeMs int64, filters *filter.Filters) (*MP3Source, error) {
 	xingFrames := parseXingFrames(rawProbe)
 
 	var source *MP3Source
@@ -197,6 +166,7 @@ func NewMP3Source(ctx context.Context, urlStr, ip string, startTimeMs int64, fil
 			closer: resp.Body,
 		}
 
+		var err error
 		source, err = NewMP3SourceFromReader(reader, urlStr, startTimeMs, filters)
 		if err != nil {
 			return nil, err
@@ -379,24 +349,7 @@ func NewMP3SourceFromReader(reader io.ReadCloser, url string, startTimeMs int64,
 	}
 
 	baseResampleRatio := float64(OPUS_SAMPLE_RATE) / float64(srcSampleRate)
-
-	var filterProc *filter.Processor
-	effectiveResampleRatio := baseResampleRatio
-	if filters != nil && !filters.IsEmpty() {
-		filterProc = filter.NewProcessor(filters, float64(OPUS_SAMPLE_RATE))
-		effectiveResampleRatio = baseResampleRatio / (filterProc.PitchRatio() * filterProc.TimescaleRatio())
-	}
-
-	inputSamplesPerChannel := int(float64(OPUS_FRAME_SIZE) / effectiveResampleRatio)
-
-	const maxInputSamples = OPUS_FRAME_SIZE * 4
-
-	if inputSamplesPerChannel < 1 {
-		inputSamplesPerChannel = 1
-	}
-	if inputSamplesPerChannel > maxInputSamples {
-		inputSamplesPerChannel = maxInputSamples
-	}
+	filterProc, effectiveResampleRatio, inputSamplesPerChannel := newFramePipeline(filters, baseResampleRatio)
 
 	inputFrameBytes := inputSamplesPerChannel * srcChannels * 2
 	sampleAlign := srcChannels * 2
@@ -460,7 +413,7 @@ func (s *MP3Source) ProvideOpusFrame() ([]byte, error) {
 	}
 
 	if s.resampleRatio != 1.0 {
-		s.resampleLinear(s.inputSamples, s.pcmSamples)
+		resampleLinear(s.inputSamples, s.pcmSamples)
 	} else {
 		copy(s.pcmSamples, s.inputSamples)
 	}
@@ -479,7 +432,22 @@ func (s *MP3Source) ProvideOpusFrame() ([]byte, error) {
 	return s.opusBuffer[:numBytes], nil
 }
 
-func (s *MP3Source) resampleLinear(input, output []int16) {
+// newFramePipeline builds the filter processor and computes how many input
+// samples per channel feed one output frame, compensating for the pitch and
+// time scaling the filters apply.
+func newFramePipeline(filters *filter.Filters, baseResampleRatio float64) (filterProc *filter.Processor, effectiveResampleRatio float64, inputSamplesPerChannel int) {
+	effectiveResampleRatio = baseResampleRatio
+	if filters != nil && !filters.IsEmpty() {
+		filterProc = filter.NewProcessor(filters, float64(OPUS_SAMPLE_RATE))
+		effectiveResampleRatio = baseResampleRatio / (filterProc.PitchRatio() * filterProc.TimescaleRatio())
+	}
+
+	inputSamplesPerChannel = int(float64(OPUS_FRAME_SIZE) / effectiveResampleRatio)
+	return filterProc, effectiveResampleRatio, max(1, min(inputSamplesPerChannel, OPUS_FRAME_SIZE*4))
+}
+
+// resampleLinear resamples input to output length with linear interpolation.
+func resampleLinear(input, output []int16) {
 	inputLen := len(input) / OPUS_CHANNELS
 	outputLen := len(output) / OPUS_CHANNELS
 

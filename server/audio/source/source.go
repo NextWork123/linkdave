@@ -40,7 +40,7 @@ func (f *DefaultFactory) CreateFromURL(ctx context.Context, url string, startTim
 		if err != nil {
 			return nil, err
 		}
-		return NewMP3Source(ctx, url, ip, startTimeMs, filters)
+		return NewHTTPSource(ctx, url, ip, startTimeMs, filters)
 	}
 
 	return nil, fmt.Errorf("unsupported URL scheme: %s", url)
