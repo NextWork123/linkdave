@@ -5,9 +5,78 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+// enableLocalSources lets the in-package tests fetch from httptest servers,
+// which live on loopback; the real config keeps both disabled.
+func enableLocalSources(t *testing.T) {
+	t.Helper()
+	original := cfg
+	cfg.HTTPEnabled = true
+	cfg.PrivateIPAddressEnabled = true
+	t.Cleanup(func() { cfg = original })
+}
+
+func TestFetchAndProbeFollowsRedirects(t *testing.T) {
+	enableLocalSources(t)
+
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.Write(cbrProbe())
+	}))
+	t.Cleanup(target.Close)
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/stream", http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+
+	src, err := NewHTTPSource(context.Background(), redirector.URL+"/start", "127.0.0.1", 0, nil)
+	if err != nil {
+		t.Fatalf("redirected source: %v", err)
+	}
+	defer src.Close()
+
+	if _, isMP3 := src.(*MP3Source); !isMP3 {
+		t.Fatalf("source = %T, want *MP3Source", src)
+	}
+	if targetHits != 1 {
+		t.Fatalf("target hits = %d, want 1", targetHits)
+	}
+}
+
+func TestFetchAndProbeRejectsUnsafeRedirect(t *testing.T) {
+	enableLocalSources(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// .invalid is a reserved TLD that can never resolve.
+		http.Redirect(w, r, "http://nonexistent.invalid/stream", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := NewHTTPSource(context.Background(), srv.URL, "127.0.0.1", 0, nil)
+	if err == nil || !strings.Contains(err.Error(), "redirect target") {
+		t.Fatalf("err = %v, want redirect target rejection", err)
+	}
+}
+
+func TestFetchAndProbeRedirectLoop(t *testing.T) {
+	enableLocalSources(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, r.URL.String(), http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := NewHTTPSource(context.Background(), srv.URL, "127.0.0.1", 0, nil)
+	if err == nil || err.Error() != "too many redirects" {
+		t.Fatalf("err = %v, want too many redirects", err)
+	}
+}
 
 func TestReadDeadlineConnFailsStalledReads(t *testing.T) {
 	original := STREAM_READ_TIMEOUT
