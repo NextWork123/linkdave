@@ -12,6 +12,7 @@ A big difference is that tracks do not need to be resolved first, and therefore 
 
 **You can use the following sources to play audio**
 - Remote MP3 files and streams
+- Remote Ogg Opus files and streams (e.g. Opus radio mounts) — 20ms stereo streams play with zero transcoding, anything else is re-framed automatically
 - Text to Speech (using the [Wamellow TTS API](https://wamellow.com/docs/text-to-speech))
 <br />
 
@@ -109,11 +110,13 @@ To start the server, run:
 docker compose up -d
 ```
 
-To update the server, simply pull the latest image and restart the container:
+To update the server, pull the latest image and recreate the container:
 ```bash
-docker pull ghcr.io/shi-gg/linkdave:latest
-docker compose restart linkdave
+docker compose pull linkdave
+docker compose up -d linkdave
 ```
+
+> `docker compose restart` alone keeps running the old container (and the old image) — use `up -d` so the new image is picked up.
 
 ### Binary Deployment
 Alternatively, you can download the latest binary release from the [GitHub Releases page](https://github.com/shi-gg/linkdave/releases) and run it directly on your server. Linkdave bundles its own DAVE library for [Discord Audio E2EE](https://daveprotocol.com) inside the binary and the Docker image, therefore no `libdave.so` has to be installed.
