@@ -71,10 +71,17 @@ func (s *Server) startTickers() {
 
 func (s *Server) sendStats() {
 	stats := s.GetStats()
-	s.clientsMu.RLock()
-	defer s.clientsMu.RUnlock()
 
+	// Snapshot under the lock, send outside it: a blocking send must never
+	// hold clientsMu, or one stuck client stalls every new connection.
+	s.clientsMu.RLock()
+	clients := make([]*Client, 0, len(s.clients))
 	for _, client := range s.clients {
+		clients = append(clients, client)
+	}
+	s.clientsMu.RUnlock()
+
+	for _, client := range clients {
 		client.sendStats(stats)
 	}
 }
@@ -372,8 +379,17 @@ func (s *Server) Drain(reason string, deadlineMs int64) {
 
 	s.logger.Info("entering drain mode", slog.String("reason", reason), slog.Int64("deadline_ms", deadlineMs))
 
+	// Snapshot under the lock, send outside it: send blocks up to
+	// WRITE_TIMEOUT per stuck client, and holding clientsMu that long would
+	// stall new connections and shrink the migration window.
 	s.clientsMu.RLock()
+	clients := make([]*Client, 0, len(s.clients))
 	for _, client := range s.clients {
+		clients = append(clients, client)
+	}
+	s.clientsMu.RUnlock()
+
+	for _, client := range clients {
 		client.send(protocol.Message{
 			Op: protocol.OpNodeDraining,
 			Data: protocol.NodeDrainingData{
@@ -382,7 +398,6 @@ func (s *Server) Drain(reason string, deadlineMs int64) {
 			},
 		})
 	}
-	s.clientsMu.RUnlock()
 }
 
 func (s *Server) PlayerCount() int {
