@@ -22,6 +22,7 @@ import {
     EventName,
     ManagerEventName
 } from "./types.js";
+import { unwrap } from "./utils.js";
 
 const CLIENT_ID_REGEX = /^\d{15,21}$/;
 
@@ -137,20 +138,32 @@ export class LinkDaveClient extends EventEmitter {
                 if (data.user_id !== this.#clientId) return;
 
                 const player = this.#players.get(data.guild_id);
+                if (!player) return;
 
-                void player?.handleVoiceStateUpdate({
+                void this.#forward(player.handleVoiceStateUpdate({
                     user_id: data.user_id,
                     channel_id: data.channel_id,
                     session_id: data.session_id
-                });
+                }));
 
                 break;
             }
             case GatewayDispatchEvents.VoiceServerUpdate: {
                 const player = this.#players.get(data.guild_id);
-                void player?.handleVoiceServerUpdate(data);
+                if (!player) return;
+
+                void this.#forward(player.handleVoiceServerUpdate(data));
                 break;
             }
+        }
+    }
+
+    // Voice event handlers are async; surface their failures as Error events
+    // instead of unhandled rejections.
+    async #forward(handler: Promise<void>) {
+        const [, err] = await unwrap(handler);
+        if (err) {
+            this.emit(EventName.Error, err instanceof Error ? err : new Error(String(err)));
         }
     }
 

@@ -237,13 +237,10 @@ export class Player {
 
         this.#pendingVoice ??= {};
 
-        const endpoint = data.endpoint || this.#pendingVoice.serverEvent?.endpoint;
-        if (!endpoint) throw new Error("Missing voice server endpoint"); // TODO
-
         this.#pendingVoice.serverEvent = {
             token: data.token,
             guild_id: data.guild_id,
-            endpoint
+            endpoint: data.endpoint
         };
 
         this.#tryConnectLinkDave();
