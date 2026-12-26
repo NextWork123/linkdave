@@ -32,6 +32,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 
 FROM gcr.io/distroless/cc-debian13
 
+# Fingerprint per verificare a runtime quale repo ha buildata l'immagine.
+LABEL org.opencontainers.image.source="https://github.com/NextWork123/linkdave" \
+    org.opencontainers.image.title="linkdave (NextWork123 fork)"
+
 COPY --from=builder /app/linkdave               /usr/local/bin/linkdave
 COPY --from=builder /app/healthcheck            /usr/local/bin/healthcheck
 COPY --from=builder /opt/libs/lib/libopus.so.0      /usr/lib/
