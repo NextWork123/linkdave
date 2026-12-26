@@ -89,7 +89,8 @@ export class Node extends EventEmitter {
             if (this.#options.password) {
                 url.searchParams.set("password", this.#options.password);
             }
-            this.#ws = new WebSocket(url.toString());
+            const ws = new WebSocket(url.toString());
+            this.#ws = ws;
 
             const onOpen = () => {
                 this.#state = NodeState.Connected;
@@ -104,10 +105,10 @@ export class Node extends EventEmitter {
                 reject(error);
             };
 
-            this.#ws.addEventListener("open", onOpen, { once: true });
-            this.#ws.addEventListener("error", onError, { once: true });
-            this.#ws.addEventListener("message", this.#onMessage.bind(this));
-            this.#ws.addEventListener("close", this.#onClose.bind(this));
+            ws.addEventListener("open", onOpen, { once: true });
+            ws.addEventListener("error", onError, { once: true });
+            ws.addEventListener("message", this.#onMessage.bind(this));
+            ws.addEventListener("close", (event) => this.#onClose(event, ws));
         });
     }
 
@@ -200,7 +201,11 @@ export class Node extends EventEmitter {
         }
     }
 
-    #onClose(event: CloseEvent) {
+    #onClose(event: CloseEvent, ws: WebSocket) {
+        // A socket replaced by a newer connect() must not schedule a
+        // reconnect, or every replacement spawns a redundant reconnect storm.
+        if (this.#ws !== ws) return;
+
         this.#state = NodeState.Disconnected;
 
         this.emit(EventName.Close, { code: event.code, reason: event.reason });
