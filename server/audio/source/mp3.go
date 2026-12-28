@@ -51,6 +51,16 @@ var baseTransport = &http.Transport{
 		Timeout:   DIAL_TIMEOUT,
 		KeepAlive: KEEPALIVE_INTERVAL,
 	}).DialContext,
+	// Audio streams are already compressed; transparent gzip would only add a
+	// decompression + buffering layer that can stall live playback.
+	DisableCompression: true,
+	// Cap the pool so a burst of sources cannot exhaust file descriptors, and
+	// reclaim idle connections. Streams open one connection per host, so these
+	// limits never throttle legitimate use.
+	MaxConnsPerHost:     16,
+	MaxIdleConns:        128,
+	MaxIdleConnsPerHost: 8,
+	IdleConnTimeout:     90 * time.Second,
 }
 
 const (
