@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -96,24 +97,45 @@ func (c *Connection) setupVoiceConn(ctx context.Context, channelID snowflake.ID,
 		c.guildID,
 		c.userID,
 		func(ctx context.Context, guildID snowflake.ID, channelID *snowflake.ID, selfMute, selfDeaf bool) error {
-			if channelID != nil || vc == nil {
+			if vc == nil {
 				return nil
 			}
 
-			c.mutex.Lock()
-			isCurrent := c.voiceConn == vc
-			isTarget := c.targetVoiceConn == vc
-			c.mutex.Unlock()
+			if channelID == nil {
+				// disgo is closing the connection: tell Discord we left the channel.
+				c.mutex.Lock()
+				isCurrent := c.voiceConn == vc
+				isTarget := c.targetVoiceConn == vc
+				c.mutex.Unlock()
 
-			if isCurrent || isTarget {
-				vc.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
-					GuildID:   guildID,
-					ChannelID: nil,
-					UserID:    c.userID,
-				})
+				if isCurrent || isTarget {
+					vc.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
+						GuildID:   guildID,
+						ChannelID: nil,
+						UserID:    c.userID,
+					})
+				}
+
+				return nil
 			}
 
-			return nil
+			// channelID != nil: disgo is opening (or re-opening) the voice conn.
+			// During the initial open linkdave drives this itself via the Handle*
+			// calls and targetVoiceConn, so do nothing and let Open wait on
+			// openedCtx.
+			c.mutex.Lock()
+			isTarget := c.targetVoiceConn == vc
+			c.mutex.Unlock()
+			if isTarget {
+				return nil
+			}
+
+			// Any other open request is disgo re-joining after the gateway died
+			// (e.g. the ~24h session expiry). linkdave has no Discord gateway, so
+			// it cannot send the VOICE_STATE_UPDATE the rejoin needs; waiting
+			// would only burn disgo's 30s reconnect timeout in silence. Fail fast
+			// so disgo closes now and the client is told to re-attach.
+			return errors.New("voice session expired; client must re-attach")
 		},
 		func() {
 			c.logger.Debug("voice connection removed from manager", slog.String("guild_id", c.guildID.String()))
